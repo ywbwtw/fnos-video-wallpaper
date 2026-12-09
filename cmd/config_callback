@@ -1,0 +1,33 @@
+#!/bin/bash
+# cmd/config_callback —— 应用设置变更后：让运行态跟上。自包含，不依赖 common.sh。
+set -u
+
+WPV="1.0.9"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+APPDEST="${TRIM_APPDEST:-/var/apps/wallpaper/target}"
+WATCH_LOG="$VAR/watch.log"
+LOG="$VAR/install.log"
+TRACE="$VAR/trace.log"
+CTL="$APPDEST/bin/servicectl.sh"
+
+mkdir -p "$VAR" 2>/dev/null
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') config_callback: $*" >>"$LOG" 2>/dev/null; }
+trap 'rc=$?; trc "EXIT rc=$rc (config_callback)"; exit $rc' EXIT
+
+trc "===== config_callback 进入 ====="
+trc "APPDEST=$APPDEST 存在=$([ -d "$APPDEST" ] && echo Y || echo N) servicectl=$([ -f "$CTL" ] && echo Y || echo N)"
+
+if [ -f "$CTL" ]; then
+    if bash "$CTL" status >/dev/null 2>&1; then
+        bash "$CTL" restart >/dev/null 2>&1
+        say "服务已按新配置重启"
+    else
+        bash "$APPDEST/bin/mountctl.sh" >/dev/null 2>>"$WATCH_LOG" 2>/dev/null
+        say "服务未运行，仅协调注入状态"
+    fi
+else
+    say "应用文件不完整，跳过"
+    trc "servicectl 缺失，跳过运行态同步"
+fi
+exit 0

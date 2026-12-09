@@ -1,0 +1,85 @@
+#!/bin/bash
+# cmd/upgrade_callback —— 升级后执行。自包含，不依赖 common.sh。
+set -u
+
+WPV="1.0.9"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+APPDEST="${TRIM_APPDEST:-/var/apps/wallpaper/target}"
+# 新装默认目录：应用自己的空目录
+MEDIA_DIR_DEFAULT="$VAR/media"
+LOG="$VAR/install.log"
+TRACE="$VAR/trace.log"
+
+mkdir -p "$VAR" "$VAR/posters" 2>/dev/null
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') upgrade_callback: $*" >>"$LOG" 2>/dev/null; }
+trap 'rc=$?; trc "EXIT rc=$rc (upgrade_callback)"; exit $rc' EXIT
+
+trc "===== upgrade_callback 进入 ====="
+trc "APPDEST=$APPDEST 存在=$([ -d "$APPDEST" ] && echo Y || echo N) server.js=$([ -f "$APPDEST/server.js" ] && echo Y || echo N)"
+trc "OLD=${TRIM_OLD_APPVER:-<未设>} NEW=${TRIM_APPVER:-<未设>}"
+
+say "upgrade ${TRIM_OLD_APPVER:-?} -> ${TRIM_APPVER:-?}"
+
+# 只有文件缺失（异常安装）才补默认值，且与"新装默认关闭注入"保持一致
+[ -f "$VAR/want-mount" ] || echo 0 >"$VAR/want-mount" 2>/dev/null
+mkdir -p "$VAR/media" 2>/dev/null
+chmod +x "$APPDEST/bin/"*.sh 2>/dev/null
+
+NODE_BIN=""
+for c in /usr/local/bin/node \
+    "${TRIM_APPDEST_VOL:-}/@appcenter/nodejs_v22/bin/node" \
+    /vol1/@appcenter/nodejs_v22/bin/node \
+    /vol2/@appcenter/nodejs_v22/bin/node \
+    /vol3/@appcenter/nodejs_v22/bin/node; do
+    if [ -x "$c" ]; then
+        NODE_BIN="$c"
+        break
+    fi
+done
+
+if [ -n "$NODE_BIN" ] && [ -f "$APPDEST/server.js" ]; then
+    WALLPAPER_VAR="$VAR" \
+    WALLPAPER_APPDEST="$APPDEST" \
+    WALLPAPER_MEDIA_DIR_DEFAULT="$MEDIA_DIR_DEFAULT" \
+        "$NODE_BIN" "$APPDEST/server.js" --seed >>"$LOG" 2>&1 || say "seed 执行失败"
+fi
+
+for u in wallpaper-server.service wallpaper-mount.service wallpaper-mount-check.timer; do
+    if [ -f "/etc/systemd/system/$u" ] && [ "$(id -u)" = "0" ]; then
+        command -v systemctl >/dev/null 2>&1 && systemctl disable "$u" >/dev/null 2>&1
+        rm -f "/etc/systemd/system/$u"
+    fi
+done
+
+# 升级到 1.0.14 起：清理 1.0.12/1.0.13 留下的 root 助手与 sudoers，
+# 新形态不再需要它们（root 只在生命周期脚本这一侧，直接调应用目录内的 wp-priv）
+if [ "$(id -u)" = "0" ]; then
+    if [ -f /usr/local/lib/wallpaper/wp-priv ]; then
+        rm -f /etc/sudoers.d/wallpaper 2>/dev/null && say "已移除历史 sudoers"
+        rm -f /usr/local/lib/wallpaper/wp-priv 2>/dev/null && say "已移除历史特权助手"
+        rmdir /usr/local/lib/wallpaper 2>/dev/null
+    fi
+fi
+
+# 数据目录必须属于降权后的服务用户，否则服务起不来
+if [ "$(id -u)" = "0" ]; then
+    APP_USER=""
+    if [ -n "${TRIM_USERNAME:-}" ] && [ "${TRIM_USERNAME}" != "root" ]; then
+        APP_USER="$TRIM_USERNAME"
+    else
+        APP_USER=$(stat -c '%U' "$APPDEST" 2>/dev/null)
+    fi
+    if [ -z "$APP_USER" ] || [ "$APP_USER" = "root" ] || [ "$APP_USER" = "UNKNOWN" ]; then
+        APP_USER="wallpaper"
+    fi
+    id -u "$APP_USER" >/dev/null 2>&1 || APP_USER=""
+    if [ -n "$APP_USER" ]; then
+        chown -R "$APP_USER":"$APP_USER" "$VAR" 2>/dev/null
+        say "数据目录属主已交给 $APP_USER"
+    else
+        say "警告：未能解析应用专用用户，数据目录属主未调整"
+    fi
+fi
+say "完成"
+exit 0

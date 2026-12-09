@@ -1,0 +1,106 @@
+#!/bin/bash
+# cmd/install_callback —— 安装文件落地后执行。
+# 注意：回调阶段的文件可见性依固件实现而异，这里完全自包含，不依赖 common.sh。
+set -u
+
+WPV="1.0.9"
+APPNAME="wallpaper"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+APPDEST="${TRIM_APPDEST:-/var/apps/wallpaper/target}"
+GATEWAY_PREFIX="/app/wallpaper"
+REAL_INDEX="/usr/trim/www/index.html"
+# 新装默认目录：应用自己的空目录（不再预设某个用户的具体路径）
+MEDIA_DIR_DEFAULT="$VAR/media"
+LOG="$VAR/install.log"
+TRACE="$VAR/trace.log"
+
+mkdir -p "$VAR" "$VAR/posters" 2>/dev/null
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') install_callback: $*" >>"$LOG" 2>/dev/null; }
+have() { command -v "$1" >/dev/null 2>&1; }
+trap 'rc=$?; trc "EXIT rc=$rc (install_callback)"; exit $rc' EXIT
+
+trc "===== install_callback 进入 ====="
+trc "APPDEST=$APPDEST 存在=$([ -d "$APPDEST" ] && echo Y || echo N) server.js=$([ -f "$APPDEST/server.js" ] && echo Y || echo N)"
+trc "OLD=${TRIM_OLD_APPVER:-<未设>} NEW=${TRIM_APPVER:-<未设>}"
+
+say "appver=${TRIM_APPVER:-?} os=${TRIM_SYS_VERSION:-?} var=$VAR appdest=$APPDEST"
+
+# 1) 旧方案（systemd 单元 + 直接 umount）的清理需要 root。
+#    本应用按飞牛《应用权限》使用 Root 模式：生命周期脚本以 root 执行特权准备，
+#    服务进程由 servicectl.sh 用 runuser 降权。这里直接清理历史遗留，不依赖任何外部助手。
+if [ "$(id -u)" = "0" ]; then
+    if have mountpoint && mountpoint -q "$REAL_INDEX" 2>/dev/null; then
+        umount "$REAL_INDEX" 2>/dev/null && say "已解除旧方案的注入挂载"
+    fi
+    for u in wallpaper-server.service wallpaper-mount.service wallpaper-mount-check.timer; do
+        if [ -f "/etc/systemd/system/$u" ]; then
+            if have systemctl; then
+                systemctl stop "$u" >/dev/null 2>&1
+                systemctl disable "$u" >/dev/null 2>&1
+            fi
+            rm -f "/etc/systemd/system/$u"
+            say "已停用并移除旧单元 $u"
+        fi
+    done
+    have systemctl && systemctl daemon-reload >/dev/null 2>&1
+else
+    say "当前非 root，跳过旧 systemd 单元清理（新安装不会产生这些单元）"
+fi
+
+# 2) 运行目录与开关
+# 新装默认不接管桌面（注入关闭），由用户在设置里手动打开
+echo 0 >"$VAR/want-mount" 2>/dev/null
+mkdir -p "$VAR/media" 2>/dev/null
+: >"$VAR/server.log" 2>/dev/null
+: >"$VAR/watch.log" 2>/dev/null
+chmod +x "$APPDEST/bin/"*.sh 2>/dev/null
+
+# 3) 初始化配置（应用文件就位时才执行，否则留给首次启动生成）
+NODE_BIN=""
+for c in /usr/local/bin/node \
+    "${TRIM_APPDEST_VOL:-}/@appcenter/nodejs_v22/bin/node" \
+    /vol1/@appcenter/nodejs_v22/bin/node \
+    /vol2/@appcenter/nodejs_v22/bin/node \
+    /vol3/@appcenter/nodejs_v22/bin/node \
+    /vol1/@appcenter/nodejs_v24/bin/node; do
+    if [ -x "$c" ]; then
+        NODE_BIN="$c"
+        break
+    fi
+done
+
+if [ -n "$NODE_BIN" ] && [ -f "$APPDEST/server.js" ]; then
+    WALLPAPER_VAR="$VAR" \
+    WALLPAPER_APPDEST="$APPDEST" \
+    WALLPAPER_MEDIA_DIR_DEFAULT="$MEDIA_DIR_DEFAULT" \
+    WALLPAPER_SEED_MEDIA_DIR="${wizard_media_dir:-$MEDIA_DIR_DEFAULT}" \
+    WALLPAPER_SEED_TCP_PORT="$([ "${wizard_enable_tcp:-0}" = "1" ] && echo 3456 || echo 0)" \
+        "$NODE_BIN" "$APPDEST/server.js" --seed >>"$LOG" 2>&1 || say "seed 执行失败（首次启动时会重试）"
+else
+    say "server.js 尚未就位，配置将在首次启动时生成"
+fi
+
+# 数据目录必须属于降权后的服务用户，否则服务起不来（root 安装时新建的文件属主是 root）
+if [ "$(id -u)" = "0" ]; then
+    APP_USER=""
+    if [ -n "${TRIM_USERNAME:-}" ] && [ "${TRIM_USERNAME}" != "root" ]; then
+        APP_USER="$TRIM_USERNAME"
+    else
+        APP_USER=$(stat -c '%U' "$APPDEST" 2>/dev/null)
+    fi
+    if [ -z "$APP_USER" ] || [ "$APP_USER" = "root" ] || [ "$APP_USER" = "UNKNOWN" ]; then
+        APP_USER="$APPNAME"
+    fi
+    id -u "$APP_USER" >/dev/null 2>&1 || APP_USER=""
+    if [ -n "$APP_USER" ]; then
+        chown -R "$APP_USER":"$APP_USER" "$VAR" 2>/dev/null
+        say "数据目录属主已交给 $APP_USER"
+    else
+        say "警告：未能解析应用专用用户，数据目录属主未调整"
+    fi
+fi
+chmod 644 "$LOG" 2>/dev/null
+
+say "完成"
+exit 0

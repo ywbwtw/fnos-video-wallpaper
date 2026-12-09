@@ -1,0 +1,13 @@
+#!/bin/bash
+# cmd/config_init —— 应用设置变更前。自包含。
+set -u
+
+WPV="1.0.9"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+TRACE="$VAR/trace.log"
+mkdir -p "$VAR" 2>/dev/null
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+
+trc "===== config_init 进入 status=${TRIM_APP_STATUS:-<未设>} ====="
+echo "$(date '+%Y-%m-%d %H:%M:%S') config_init: status=${TRIM_APP_STATUS:-?}" >>"$VAR/install.log" 2>/dev/null
+exit 0

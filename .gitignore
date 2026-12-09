@@ -1,0 +1,12 @@
+# 构建产物
+app.tgz
+*.fpk
+META-INF/
+
+# 运行期产物
+var/
+*.log
+state.json
+config.json
+mount-status.json
+want-mount

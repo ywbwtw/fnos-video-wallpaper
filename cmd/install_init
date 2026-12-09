@@ -1,0 +1,47 @@
+#!/bin/bash
+# cmd/install_init —— 安装文件落地【前】执行。
+# 注意：此时应用文件尚未释放，不能 source $TRIM_APPDEST 下的任何内容。
+set -u
+
+WPV="1.0.9"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+APPDEST="${TRIM_APPDEST:-/var/apps/wallpaper/target}"
+LOG="$VAR/install.log"
+TRACE="$VAR/trace.log"
+mkdir -p "$VAR" 2>/dev/null
+
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') install_init: $*" >>"$LOG" 2>/dev/null; }
+trap 'rc=$?; trc "EXIT rc=$rc (install_init)"; exit $rc' EXIT
+
+trc "===== install_init 进入 ====="
+trc "APPDEST=$APPDEST 存在=$([ -d "$APPDEST" ] && echo Y || echo N)"
+trc "OLD=${TRIM_OLD_APPVER:-<未设>} NEW=${TRIM_APPVER:-<未设>} OS=${TRIM_SYS_VERSION:-<未设>} ARCH=${TRIM_SYS_ARCH:-<未设>}"
+
+say "appver=${TRIM_APPVER:-?} os=${TRIM_SYS_VERSION:-?} arch=${TRIM_SYS_ARCH:-?}"
+
+if [ ! -d /usr/trim/www ]; then
+    say "警告：未找到 /usr/trim/www，桌面注入可能无法生效"
+fi
+
+NODE_FOUND=""
+for c in /usr/local/bin/node \
+    "${TRIM_APPDEST_VOL:-}/@appcenter/nodejs_v22/bin/node" \
+    /vol1/@appcenter/nodejs_v22/bin/node \
+    /vol2/@appcenter/nodejs_v22/bin/node \
+    /vol3/@appcenter/nodejs_v22/bin/node \
+    /vol1/@appcenter/nodejs_v24/bin/node; do
+    if [ -x "$c" ]; then
+        NODE_FOUND="$c"
+        break
+    fi
+done
+
+if [ -z "$NODE_FOUND" ]; then
+    say "警告：未找到 Node.js 运行时，请先安装「Node.js v22」"
+    echo "未检测到 Node.js 运行时，请先在应用中心安装「Node.js v22」，再重新启动本应用。" >"${TRIM_TEMP_LOGFILE:-/dev/null}"
+else
+    say "node=$NODE_FOUND"
+fi
+
+exit 0

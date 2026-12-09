@@ -1,0 +1,69 @@
+#!/bin/bash
+# cmd/upgrade_init —— 升级前：停服务、解除注入与快照挂载（自包含，不依赖应用文件）
+#
+# 实测：应用中心在升级/卸载阶段调用生命周期脚本时，$TRIM_APPDEST 指向
+# /volN/@appcenter/<appname>，cmd/ 并不在其中，因此只能用 $TRIM_APPDEST/bin/ 下的脚本。
+set -u
+
+WPV="1.0.9"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+APPDEST="${TRIM_APPDEST:-/var/apps/wallpaper/target}"
+REAL_INDEX="/usr/trim/www/index.html"
+SNAP_DIR="$VAR/www-real"
+LOG="$VAR/install.log"
+TRACE="$VAR/trace.log"
+CTL="$APPDEST/bin/servicectl.sh"
+
+mkdir -p "$VAR" 2>/dev/null
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+trap 'rc=$?; trc "EXIT rc=$rc (upgrade_init)"; exit $rc' EXIT
+
+trc "===== upgrade_init 进入 ====="
+trc "APPDEST=$APPDEST 存在=$([ -d "$APPDEST" ] && echo Y || echo N) servicectl=$([ -f "$CTL" ] && echo Y || echo N)"
+trc "OLD=${TRIM_OLD_APPVER:-<未设>} NEW=${TRIM_APPVER:-<未设>} VOL=${TRIM_APPDEST_VOL:-<未设>}"
+trc "注入挂载=$(mountpoint -q "$REAL_INDEX" 2>/dev/null && echo Y || echo N) 快照挂载=$(mountpoint -q "$SNAP_DIR" 2>/dev/null && echo Y || echo N)"
+env | grep -E '^TRIM' 2>/dev/null | sort | while IFS= read -r __l; do trc "  env $__l"; done
+
+echo "$(date '+%Y-%m-%d %H:%M:%S') upgrade_init: ${TRIM_OLD_APPVER:-?} -> ${TRIM_APPVER:-?}" >>"$LOG" 2>/dev/null
+
+if [ -f "$CTL" ]; then
+    bash "$CTL" stop >/dev/null 2>&1
+    trc "servicectl stop rc=$?"
+fi
+
+for f in "$VAR/server.pid" "$VAR/watch.pid"; do
+    if [ -r "$f" ]; then
+        p=$(head -n 1 "$f" | tr -d '[:space:]')
+        [ -n "$p" ] && kill -TERM "$p" 2>/dev/null
+        rm -f "$f"
+    fi
+done
+
+# 兜底：按命令行特征清理本应用的残留进程（模式含完整应用目录，不会误伤其他进程）
+if command -v pkill >/dev/null 2>&1; then
+    pkill -f "$APPDEST/server.js" 2>/dev/null && trc "已清理残留 server.js 进程"
+    pkill -f "$APPDEST/bin/mount-watch.sh" 2>/dev/null && trc "已清理残留 mount-watch.sh 进程"
+fi
+
+# 特权调用：升级前应用文件还是旧版本，本地 wp-priv 优先（1.0.14 起以 root 直接执行），
+# 再退回历史安装的 /usr/local/lib 助手（1.0.12/1.0.13 装的）
+wp_priv() {
+    local local_priv="$APPDEST/bin/wp-priv"
+    if [ "$(id -u)" = "0" ] && [ -f "$local_priv" ]; then
+        bash "$local_priv" "$@" >/dev/null 2>&1
+        return $?
+    fi
+    local h=/usr/local/lib/wallpaper/wp-priv
+    if [ -x "$h" ]; then
+        if [ "$(id -u)" = "0" ]; then "$h" "$@" >/dev/null 2>&1
+        else sudo -n "$h" "$@" >/dev/null 2>&1; fi
+        return $?
+    fi
+    return 127
+}
+
+wp_priv off && trc "已通过特权助手解除注入与快照挂载"
+rm -f "$APPDEST/web.sock" 2>/dev/null
+
+trc "收尾：注入挂载=$(mountpoint -q "$REAL_INDEX" 2>/dev/null && echo Y || echo N) 快照挂载=$(mountpoint -q "$SNAP_DIR" 2>/dev/null && echo Y || echo N)"
+exit 0

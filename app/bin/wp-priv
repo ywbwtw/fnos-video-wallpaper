@@ -1,0 +1,240 @@
+#!/bin/bash
+# wp-priv —— 视频壁纸的唯一特权助手（以 root 执行）
+#
+# 为什么需要它：
+#   飞牛桌面页是 /usr/trim/www/index.html，由系统 Web 服务以 root 身份读取。
+#   本应用要把「内联了壁纸脚本的 index.html」显示到桌面，唯一可行的做法是
+#   对这个文件做一次 bind mount —— mount(2) 需要 CAP_SYS_ADMIN，只能由 root 执行。
+#
+# 权限边界（对应飞牛《应用权限》与 FAQ 的最小权限要求）：
+#   1. 应用主体、Web 服务、看护进程全部以应用专用用户（run-as=package）运行，
+#      任何时候都不是 root，也不监听任何 TCP 端口。
+#   2. 只有本脚本允许 root 执行，且只做「挂载/卸载本应用自己生成的一个文件」。
+#   3. 不接受任何路径参数。源路径与目标路径全部在本脚本内写死，
+#      调用方无法指定挂载源或目标，因此即使应用被攻破，也拿不到任意 root 执行，
+#      更无法把任意文件挂到系统路径上。
+#   4. sudoers 只按子命令逐条授权，不使用通配符。
+#
+# 子命令：
+#   snapshot   确保 /usr/trim/www 的旁路快照挂载存在（用来读取未被注入的真实 index.html）
+#   apply      把 $VAR/index-injected.html 挂到 /usr/trim/www/index.html
+#   off        解除上面两个挂载，恢复飞牛原样
+#   status     输出当前挂载状态（JSON）
+#   install    安装本助手到 /usr/local/lib/wallpaper 并写入 sudoers（需 root，一次性）
+#   uninstall  卸载应用时清理助手与 sudoers（需 root）
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+APPNAME=wallpaper
+HELPER_DIR=/usr/local/lib/wallpaper
+HELPER=$HELPER_DIR/wp-priv
+SUDOERS=/etc/sudoers.d/wallpaper
+REAL_WWW=/usr/trim/www
+REAL_INDEX=$REAL_WWW/index.html
+
+# 应用数据目录：用 fnOS 固定软链 /var/apps/<appname>/var，不依赖调用方环境变量
+# （sudo 默认 env_reset，环境变量本来就传不进来）
+APP_ROOT=/var/apps/$APPNAME
+VAR=$APP_ROOT/var
+[ -d "$VAR" ] || VAR=/vol1/@appdata/$APPNAME
+GEN_INDEX=$VAR/index-injected.html
+SNAP_DIR=$VAR/www-real
+SNAP_ID_FILE=$VAR/www-real.id
+LOG=$VAR/priv.log
+
+say() { [ -d "$VAR" ] || return 0; echo "$(date '+%F %T') [$1] $2" >>"$LOG" 2>/dev/null || true; }
+die() { echo "wp-priv: $1" >&2; say err "$1"; exit 1; }
+ok() { say ok "$1"; }
+
+real_dir() { readlink -f -- "$1" 2>/dev/null; }
+
+is_mounted() { mountpoint -q "$1" 2>/dev/null; }
+
+# 校验挂载源：必须是本应用数据目录下的普通文件，不能是软链、不能越界
+check_src() {
+    [ -f "$GEN_INDEX" ] || die "注入文件不存在：$GEN_INDEX"
+    [ -L "$GEN_INDEX" ] && die "注入文件不能是软链接"
+    local rd rv sz
+    rd=$(real_dir "$GEN_INDEX")
+    rv=$(real_dir "$VAR")
+    [ -n "$rd" ] && [ -n "$rv" ] || die "无法解析注入文件真实路径"
+    case "$rd" in
+        "$rv"/*) : ;;
+        *) die "注入文件越出应用数据目录：$rd" ;;
+    esac
+    sz=$(stat -c %s "$GEN_INDEX" 2>/dev/null || echo 0)
+    [ "$sz" -gt 1024 ] || die "注入文件过小（$sz 字节），疑似损坏"
+    [ "$sz" -lt 8388608 ] || die "注入文件过大（$sz 字节）"
+}
+
+cmd_snapshot() {
+    [ -d "$REAL_WWW" ] || die "未找到系统目录 $REAL_WWW"
+    local cur id
+    cur=$(stat -c '%d:%i' "$REAL_WWW" 2>/dev/null || echo "")
+    id=$(cat "$SNAP_ID_FILE" 2>/dev/null || echo "")
+    if is_mounted "$SNAP_DIR"; then
+        # 系统升级可能整体替换了 www，旧快照失效，需要重建
+        [ -n "$cur" ] && [ "$cur" = "$id" ] && return 0
+        umount "$SNAP_DIR" 2>/dev/null
+        ok "系统目录标识变化，重建快照"
+    fi
+    [ -L "$SNAP_DIR" ] && die "快照目录不能是软链接"
+    mkdir -p "$SNAP_DIR" || die "无法创建快照目录 $SNAP_DIR"
+    mount --bind "$REAL_WWW" "$SNAP_DIR" || die "快照挂载失败"
+    [ -n "$cur" ] && echo "$cur" >"$SNAP_ID_FILE" 2>/dev/null
+    chmod 644 "$SNAP_ID_FILE" 2>/dev/null
+    ok "快照挂载 $REAL_WWW -> $SNAP_DIR"
+    return 0
+}
+
+cmd_apply() {
+    [ -f "$REAL_INDEX" ] || die "未找到 $REAL_INDEX"
+    check_src
+    if is_mounted "$REAL_INDEX"; then
+        return 0
+    fi
+    mount --bind "$GEN_INDEX" "$REAL_INDEX" || die "注入挂载失败"
+    ok "注入挂载 $GEN_INDEX -> $REAL_INDEX"
+    return 0
+}
+
+cmd_off() {
+    if is_mounted "$REAL_INDEX"; then
+        umount "$REAL_INDEX" 2>/dev/null && ok "已解除注入挂载"
+    fi
+    if is_mounted "$SNAP_DIR"; then
+        umount "$SNAP_DIR" 2>/dev/null && ok "已解除快照挂载"
+    fi
+    return 0
+}
+
+cmd_status() {
+    local m=0 s=0
+    is_mounted "$REAL_INDEX" && m=1
+    is_mounted "$SNAP_DIR" && s=1
+    printf '{"mounted":%s,"snapshot":%s,"helper":"%s","realIndex":"%s","genIndex":"%s"}\n' \
+        "$([ "$m" = 1 ] && echo true || echo false)" \
+        "$([ "$s" = 1 ] && echo true || echo false)" \
+        "$HELPER" "$REAL_INDEX" "$GEN_INDEX"
+    return 0
+}
+
+# 旧方案遗留的 systemd 单元（早期版本用过），只清理这三个固定名字
+cleanup_legacy() {
+    local u changed=0
+    for u in wallpaper-server.service wallpaper-mount.service wallpaper-mount-check.timer; do
+        if [ -f "/etc/systemd/system/$u" ]; then
+            command -v systemctl >/dev/null 2>&1 && systemctl disable "$u" >/dev/null 2>&1
+            rm -f "/etc/systemd/system/$u"
+            changed=1
+            ok "已移除旧单元 $u"
+        fi
+    done
+    [ "$changed" = 1 ] && command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1
+    rm -f /tmp/wallpaper-server.log 2>/dev/null
+    return 0
+}
+
+resolve_app_user() {
+    local u=""
+    u=$(sed -n 's/.*"username"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+        "$APP_ROOT/config/privilege" 2>/dev/null | head -n1)
+    [ -z "$u" ] && u=$(stat -c %U "$APP_ROOT/target" 2>/dev/null)
+    [ -z "$u" ] || [ "$u" = "root" ] && u=$APPNAME
+    id -u "$u" >/dev/null 2>&1 || u=$APPNAME
+    echo "$u"
+}
+
+cmd_install() {
+    [ "$(id -u)" = "0" ] || die "install 需要 root 权限"
+
+    local user
+    user=$(resolve_app_user)
+    id -u "$user" >/dev/null 2>&1 || die "找不到应用专用用户 $user，请先在应用中心启动一次本应用"
+
+    mkdir -p "$HELPER_DIR" || die "无法创建 $HELPER_DIR"
+    chown root:root "$HELPER_DIR" 2>/dev/null
+    chmod 0755 "$HELPER_DIR"
+
+    local self
+    self=$(real_dir "$0")
+    [ -n "$self" ] && [ -f "$self" ] || die "无法定位自身路径"
+    if [ "$self" != "$HELPER" ]; then
+        install -m 0755 -o root -g root -- "$self" "$HELPER" || die "复制助手失败"
+    fi
+    chown root:root "$HELPER" 2>/dev/null
+    chmod 0755 "$HELPER"
+
+    # 关键校验：助手必须是 root 拥有、且组/其他用户不可写，
+    # 否则包用户可以替换内容，再借 sudoers 拿到任意 root 权限
+    [ "$(stat -c %u "$HELPER")" = "0" ] || die "助手属主不是 root"
+    [ "$(stat -c %u "$HELPER_DIR")" = "0" ] || die "$HELPER_DIR 属主不是 root"
+    [ $((0$(stat -c %a "$HELPER") & 022)) -eq 0 ] || die "助手可被组或其他用户写入"
+    [ $((0$(stat -c %a "$HELPER_DIR") & 022)) -eq 0 ] || die "$HELPER_DIR 可被组或其他用户写入"
+
+    # sudoers：只授权本助手的固定子命令，无通配符
+    local tmp
+    tmp=$(mktemp /tmp/wp-sudoers.XXXXXX) || die "无法创建临时文件"
+    cat >"$tmp" <<EOF
+# 视频壁纸（wallpaper）特权助手 —— 由 wp-priv install 生成，卸载应用时自动删除
+# 只授权固定子命令：snapshot / apply / off / status / uninstall
+# 助手本身不接受任何路径参数，无法被用来执行任意命令或挂载任意文件
+Defaults:$user !requiretty
+$user ALL=(root) NOPASSWD: $HELPER snapshot, \\
+    $HELPER apply, \\
+    $HELPER off, \\
+    $HELPER status, \\
+    $HELPER uninstall
+EOF
+    local visudo
+    visudo=$(command -v visudo || echo /usr/sbin/visudo)
+    if ! "$visudo" -cf "$tmp" >/dev/null 2>&1; then
+        rm -f "$tmp"
+        die "sudoers 语法校验失败，已放弃安装"
+    fi
+    install -m 0440 -o root -g root -- "$tmp" "$SUDOERS" || { rm -f "$tmp"; die "写入 $SUDOERS 失败"; }
+    rm -f "$tmp"
+    ok "已写入 sudoers：$SUDOERS（授权用户 $user）"
+
+    cleanup_legacy
+
+    # 顺手做一次：如果用户已经打开桌面注入，安装完立即生效（失败不影响安装结果）
+    if [ "$(cat "$APP_ROOT/var/want-mount" 2>/dev/null || echo 0)" = "1" ]; then
+        ( cmd_snapshot && cmd_apply ) >/dev/null 2>&1 || true
+    fi
+
+    if ! command -v sudo >/dev/null 2>&1; then
+        echo "警告：系统中未找到 sudo，助手无法被应用用户调用，请检查系统环境。" >&2
+    fi
+
+    echo "wp-priv 安装完成"
+    echo "  助手   : $HELPER"
+    echo "  授权用户: $user"
+    echo "  sudoers: $SUDOERS"
+    cmd_status
+    return 0
+}
+
+cmd_uninstall() {
+    [ "$(id -u)" = "0" ] || die "uninstall 需要 root 权限"
+    cmd_off
+    rm -f "$SUDOERS" 2>/dev/null && ok "已删除 $SUDOERS"
+    rm -f "$HELPER" 2>/dev/null && ok "已删除 $HELPER"
+    rmdir "$HELPER_DIR" 2>/dev/null
+    echo "wp-priv 已清理"
+    return 0
+}
+
+case "${1:-}" in
+snapshot) cmd_snapshot ;;
+apply) cmd_apply ;;
+off) cmd_off ;;
+status) cmd_status ;;
+install) cmd_install ;;
+uninstall) cmd_uninstall ;;
+*)
+    echo "usage: wp-priv {snapshot|apply|off|status|install|uninstall}" >&2
+    exit 1
+    ;;
+esac

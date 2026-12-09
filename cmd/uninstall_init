@@ -1,0 +1,71 @@
+#!/bin/bash
+# cmd/uninstall_init —— 卸载前：停进程、解除注入与快照挂载。
+# 容错：应用文件可能已被移除，因此不强制依赖 common.sh。
+set -u
+
+WPV="1.0.9"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+APPDEST="${TRIM_APPDEST:-/var/apps/wallpaper/target}"
+REAL_INDEX="/usr/trim/www/index.html"
+SNAP_DIR="$VAR/www-real"
+LOG="$VAR/install.log"
+TRACE="$VAR/trace.log"
+CTL="$APPDEST/bin/servicectl.sh"
+
+mkdir -p "$VAR" 2>/dev/null
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+trap 'rc=$?; trc "EXIT rc=$rc (uninstall_init)"; exit $rc' EXIT
+
+trc "===== uninstall_init 进入 ====="
+trc "APPDEST=$APPDEST 存在=$([ -d "$APPDEST" ] && echo Y || echo N) servicectl=$([ -f "$CTL" ] && echo Y || echo N)"
+trc "OLD=${TRIM_OLD_APPVER:-<未设>} NEW=${TRIM_APPVER:-<未设>}"
+trc "注入挂载=$(mountpoint -q "$REAL_INDEX" 2>/dev/null && echo Y || echo N) 快照挂载=$(mountpoint -q "$SNAP_DIR" 2>/dev/null && echo Y || echo N)"
+
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') uninstall_init: $*" >>"$LOG" 2>/dev/null; }
+
+kill_pidfile() {
+    local f="$1" p
+    [ -r "$f" ] || return 0
+    p=$(head -n 1 "$f" | tr -d '[:space:]')
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        kill -TERM "$p" 2>/dev/null
+        sleep 1
+        kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null
+    fi
+    rm -f "$f"
+}
+
+if [ -f "$CTL" ]; then
+    bash "$CTL" stop >/dev/null 2>&1
+    trc "servicectl stop rc=$?"
+fi
+kill_pidfile "$VAR/server.pid"
+kill_pidfile "$VAR/watch.pid"
+
+if command -v pkill >/dev/null 2>&1; then
+    pkill -f "$APPDEST/server.js" 2>/dev/null && trc "已清理残留 server.js 进程"
+    pkill -f "$APPDEST/bin/mount-watch.sh" 2>/dev/null && trc "已清理残留 mount-watch.sh 进程"
+fi
+
+# 特权助手调用（应用以专用用户运行，mount/umount 只能交给 root 拥有的 wp-priv）
+wp_priv() {
+    local h=/usr/local/lib/wallpaper/wp-priv
+    if [ -x "$h" ]; then
+        if [ "$(id -u)" = "0" ]; then "$h" "$@" >/dev/null 2>&1
+        else sudo -n "$h" "$@" >/dev/null 2>&1; fi
+    elif [ "$(id -u)" = "0" ] && [ -f "$APPDEST/bin/wp-priv" ]; then
+        bash "$APPDEST/bin/wp-priv" "$@" >/dev/null 2>&1
+    else
+        return 127
+    fi
+}
+
+if wp_priv off; then
+    say "已通过特权助手解除注入与快照挂载"
+else
+    say "特权助手未安装或调用失败，跳过解除挂载（本来就没挂载）"
+fi
+
+say "完成"
+trc "收尾：注入挂载=$(mountpoint -q "$REAL_INDEX" 2>/dev/null && echo Y || echo N) 快照挂载=$(mountpoint -q "$SNAP_DIR" 2>/dev/null && echo Y || echo N)"
+exit 0

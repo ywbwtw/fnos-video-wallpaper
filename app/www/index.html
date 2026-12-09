@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>视频壁纸</title>
+    <link rel="stylesheet" href="style.css" />
+</head>
+
+<body>
+    <div class="wrap">
+        <header class="head">
+            <div class="head-main">
+                <h1>视频壁纸</h1>
+                <p class="sub" id="headSub">正在读取状态…</p>
+            </div>
+            <div class="head-badges">
+                <span class="badge" id="badgeService">服务</span>
+                <span class="badge" id="badgeMount">注入</span>
+            </div>
+        </header>
+
+        <div class="notice hidden" id="notice"></div>
+
+        <section class="card now">
+            <div class="now-poster">
+                <img id="poster" alt="" />
+                <div class="now-empty" id="posterEmpty">暂无壁纸</div>
+            </div>
+            <div class="now-info">
+                <div class="now-file" id="nowFile">—</div>
+                <dl class="kv">
+                    <div>
+                        <dt>片段总数</dt>
+                        <dd id="statCount">—</dd>
+                    </div>
+                    <div>
+                        <dt>参与轮换</dt>
+                        <dd id="statEnabled">—</dd>
+                    </div>
+                    <div>
+                        <dt>下次轮换</dt>
+                        <dd id="statNext">—</dd>
+                    </div>
+                    <div>
+                        <dt>轮换间隔</dt>
+                        <dd id="statRotate">—</dd>
+                    </div>
+                </dl>
+                <div class="row">
+                    <button class="btn primary" id="btnNext">立即切换</button>
+                    <button class="btn" id="btnRescan">重新扫描</button>
+                </div>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>设置</h2>
+
+            <div class="field">
+                <label for="mediaDir">壁纸目录</label>
+                <div class="row">
+                    <input type="text" id="mediaDir" spellcheck="false" />
+                    <button class="btn" id="btnSaveDir">应用</button>
+                </div>
+                <p class="hint" id="dirHint"></p>
+                <div class="chips" id="dirChips"></div>
+            </div>
+
+            <div class="field">
+                <label for="rotate">轮换间隔（分钟，0 表示每次刷新都换）</label>
+                <div class="row">
+                    <input type="number" id="rotate" min="0" max="10080" step="1" />
+                    <div class="chips inline">
+                        <button class="chip" data-rotate="5">5</button>
+                        <button class="chip" data-rotate="20">20</button>
+                        <button class="chip" data-rotate="60">60</button>
+                        <button class="chip" data-rotate="0">0</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="field">
+                <label>播放顺序</label>
+                <div class="segment" id="orderSeg">
+                    <button data-order="random">随机</button>
+                    <button data-order="sequence">按名称顺序</button>
+                </div>
+            </div>
+
+            <div class="field">
+                <label for="volume">音量 <span class="mono" id="volumeVal">静音</span></label>
+                <input type="range" id="volume" min="0" max="100" step="5" />
+                <p class="hint">0 = 静音。拖动后立即生效；桌面右下角的喇叭按钮可临时静音，再动一次滑块就会复位。浏览器要求页面有过点击才允许出声，所以刚打开桌面时可能还没声音，点一下桌面即可。</p>
+            </div>
+
+            <div class="field switch-row">
+                <div>
+                    <label>桌面注入</label>
+                    <p class="hint" id="mountHint">—</p>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" id="enabled" />
+                    <span></span>
+                </label>
+            </div>
+
+            <div class="field">
+                <label for="tcpPort">备用端口（0 = 关闭）</label>
+                <div class="row">
+                    <input type="number" id="tcpPort" min="0" max="65535" step="1" />
+                    <button class="btn" id="btnSavePort">应用</button>
+                </div>
+                <p class="hint">默认走飞牛统一网关（同源，内外网都能用）。仅当需要让其它程序直接按端口访问时才开启。</p>
+            </div>
+        </section>
+
+        <section class="card">
+            <div class="list-head">
+                <h2>片段列表 <span class="mono" id="listCount"></span></h2>
+                <input type="search" id="search" placeholder="搜索文件名…" />
+            </div>
+            <div class="list" id="list"></div>
+        </section>
+
+        <section class="card">
+            <h2>诊断</h2>
+            <dl class="kv wide" id="diag"></dl>
+            <div class="row">
+                <button class="btn" id="btnLogs">查看日志</button>
+            </div>
+            <pre class="logs hidden" id="logs"></pre>
+        </section>
+
+        <footer class="foot" id="foot"></footer>
+    </div>
+    <script src="app.js"></script>
+</body>
+
+</html>

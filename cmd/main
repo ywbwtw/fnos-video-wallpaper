@@ -1,0 +1,77 @@
+#!/bin/bash
+# cmd/main —— 运行控制：start / stop / status
+#
+# 真正的逻辑放在 $TRIM_APPDEST/bin/servicectl.sh。
+# 原因：fnOS 的 $TRIM_APPDEST 指向 /volN/@appcenter/<appname>，cmd/ 并不在它下面，
+# 所以 `$APPDEST/cmd/main` 这个路径是取不到的（实测），生命周期脚本只能依赖
+# $APPDEST/bin/ 下的文件。这样在设备上也能直接热更新运行控制逻辑。
+set -u
+
+WPV="1.0.9"
+APPDEST="${TRIM_APPDEST:-/var/apps/wallpaper/target}"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+TRACE="$VAR/trace.log"
+CTL="$APPDEST/bin/servicectl.sh"
+
+mkdir -p "$VAR" 2>/dev/null
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+
+# 特权调用：本脚本以 root 运行（run-as=root，仅生命周期脚本），
+# 挂载动作直接调应用目录内的 wp-priv，不经 sudo、不需要用户授权。
+wp_priv() {
+    local local_priv="$APPDEST/bin/wp-priv"
+    if [ "$(id -u)" = "0" ] && [ -f "$local_priv" ]; then
+        bash "$local_priv" "$@" >/dev/null 2>&1
+        return $?
+    fi
+    local h=/usr/local/lib/wallpaper/wp-priv
+    if [ -x "$h" ]; then
+        if [ "$(id -u)" = "0" ]; then "$h" "$@" >/dev/null 2>&1
+        else sudo -n "$h" "$@" >/dev/null 2>&1; fi
+        return $?
+    fi
+    return 127
+}
+
+# 兜底：应用文件尚未落地或已被移除时，仍要能干净地停下来
+umount_injection() {
+    wp_priv off
+    return 0
+}
+
+kill_pidfile() {
+    local f="$1" p
+    [ -r "$f" ] || return 0
+    p=$(head -n 1 "$f" | tr -d '[:space:]')
+    [ -n "$p" ] && kill -TERM "$p" 2>/dev/null
+    rm -f "$f"
+    return 0
+}
+
+case "${1:-}" in
+start)
+    trc "main start（servicectl=$([ -f "$CTL" ] && echo Y || echo N)）"
+    if [ -f "$CTL" ]; then exec bash "$CTL" start; fi
+    echo "应用文件不完整，无法启动（缺少 $CTL）" >"${TRIM_TEMP_LOGFILE:-/dev/null}"
+    trc "main start 失败：缺少 servicectl"
+    exit 1
+    ;;
+stop)
+    trc "main stop（servicectl=$([ -f "$CTL" ] && echo Y || echo N)）"
+    if [ -f "$CTL" ]; then exec bash "$CTL" stop; fi
+    kill_pidfile "$VAR/server.pid"
+    kill_pidfile "$VAR/watch.pid"
+    echo 0 >"$VAR/want-mount" 2>/dev/null
+    umount_injection
+    trc "main stop 完成（兜底路径）"
+    exit 0
+    ;;
+status)
+    if [ -f "$CTL" ]; then exec bash "$CTL" status; fi
+    exit 3
+    ;;
+*)
+    echo "usage: $0 {start|stop|status}" >"${TRIM_TEMP_LOGFILE:-/dev/null}"
+    exit 1
+    ;;
+esac

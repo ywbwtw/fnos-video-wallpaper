@@ -1,0 +1,61 @@
+#!/bin/bash
+# cmd/uninstall_callback —— 卸载清理后：确保系统恢复原样。
+# 自包含：回调阶段应用文件可能已被移除，不能 source common.sh。
+set -u
+
+WPV="1.0.9"
+VAR="${TRIM_PKGVAR:-/var/apps/wallpaper/var}"
+APPDEST="${TRIM_APPDEST:-/var/apps/wallpaper/target}"
+GATEWAY_PREFIX="/app/wallpaper"
+REAL_INDEX="/usr/trim/www/index.html"
+SNAP_DIR="$VAR/www-real"
+LOG="$VAR/install.log"
+TRACE="$VAR/trace.log"
+
+mkdir -p "$VAR" 2>/dev/null
+trc() { echo "$(date '+%F %T') [$WPV] $1" >>"$TRACE" 2>/dev/null; }
+trap 'rc=$?; trc "EXIT rc=$rc (uninstall_callback)"; exit $rc' EXIT
+
+# 关键证据：回调阶段应用目录是否已被平台删除
+trc "===== uninstall_callback 进入 ====="
+trc "APPDEST=$APPDEST 存在=$([ -d "$APPDEST" ] && echo Y || echo N)"
+trc "OLD=${TRIM_OLD_APPVER:-<未设>} NEW=${TRIM_APPVER:-<未设>}"
+trc "注入挂载=$(mountpoint -q "$REAL_INDEX" 2>/dev/null && echo Y || echo N) 快照挂载=$(mountpoint -q "$SNAP_DIR" 2>/dev/null && echo Y || echo N)"
+
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') uninstall_callback: $*" >>"$LOG" 2>/dev/null; }
+
+# 特权调用：run-as=root 下卸载脚本本身就是 root，直接调应用目录内的 wp-priv。
+# 应用文件可能已被移除，所以再退回历史安装的 /usr/local/lib 助手。
+wp_priv() {
+    local local_priv="$APPDEST/bin/wp-priv"
+    if [ "$(id -u)" = "0" ] && [ -f "$local_priv" ]; then
+        bash "$local_priv" "$@" >/dev/null 2>&1
+        return $?
+    fi
+    local h=/usr/local/lib/wallpaper/wp-priv
+    if [ -x "$h" ]; then
+        if [ "$(id -u)" = "0" ]; then "$h" "$@" >/dev/null 2>&1
+        else sudo -n "$h" "$@" >/dev/null 2>&1; fi
+        return $?
+    fi
+    return 127
+}
+
+wp_priv off && trc "已通过特权助手解除注入与快照挂载"
+
+if [ -f "$REAL_INDEX" ]; then
+    if grep -qF "$GATEWAY_PREFIX/inject.js" "$REAL_INDEX" 2>/dev/null; then
+        say "警告：$REAL_INDEX 自身仍含注入标记，请手动检查"
+    fi
+fi
+
+# 卸载即清理特权助手与 sudoers，不给系统留后门
+if wp_priv uninstall; then
+    trc "已清理特权助手与 sudoers"
+else
+    say "特权助手未安装或清理失败，无需处理"
+fi
+
+say "完成，视频文件与海报缓存保留在用户目录"
+trc "收尾：注入挂载=$(mountpoint -q "$REAL_INDEX" 2>/dev/null && echo Y || echo N) 快照挂载=$(mountpoint -q "$SNAP_DIR" 2>/dev/null && echo Y || echo N)"
+exit 0
