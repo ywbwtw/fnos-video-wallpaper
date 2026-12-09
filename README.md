@@ -66,8 +66,22 @@ META-INF/        # 签名与校验（由飞牛开发者工具生成）
 
 ## 安装
 
-- 通过 FnDepot 源安装：添加 `https://github.com/ywbwtw/FnDepot`
-- 或手动安装编译好的 fpk
+**方式一：直接下载安装包**
+
+下载 [wallpaper_1.0.16_all.fpk](https://github.com/ywbwtw/fnos-video-wallpaper/releases/download/v1.0.16/wallpaper_1.0.16_all.fpk) → 飞牛应用中心 → 左下角「手动安装」→ 从电脑上传。
+
+国内网络下不来就把链接前面加上 `https://gh-proxy.com/`。
+
+校验：
+
+```text
+SHA256  ad39e8835812e25ae7fc9a3db3960945543de0a17165bbedda73f0758e584447
+大小    59636 字节
+```
+
+**方式二：通过 FnDepot 源**
+
+添加 `https://github.com/ywbwtw/FnDepot` 后在商店里直接安装。
 
 ## 相关仓库
 
