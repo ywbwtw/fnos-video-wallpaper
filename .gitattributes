@@ -1,0 +1,8 @@
+# 统一 LF，避免在 Windows 上编辑后 shell 脚本被 CRLF 破坏
+* text=auto eol=lf
+
+# 二进制资源
+*.png binary
+*.PNG binary
+*.fpk binary
+*.tgz binary
