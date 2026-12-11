@@ -2,7 +2,7 @@
 
 飞牛 fnOS 桌面视频壁纸应用源码。让飞牛桌面播放你收藏的视频：多片段轮换、切换间隔可调、播放顺序与音量可控，并在桌面注册独立图标与设置窗口。
 
-当前版本：**1.0.16** · 架构：**all（x86 / ARM 通用）** · 最低系统：**fnOS 1.2.0**
+当前版本：**1.0.21** · 架构：**all（x86 / ARM 通用）** · 最低系统：**fnOS 1.2.0**
 
 ## 工作原理
 
@@ -68,20 +68,27 @@ META-INF/        # 签名与校验（由飞牛开发者工具生成）
 
 **方式一：直接下载安装包**
 
-下载 [wallpaper_1.0.16_all.fpk](https://github.com/ywbwtw/fnos-video-wallpaper/releases/download/v1.0.16/wallpaper_1.0.16_all.fpk) → 飞牛应用中心 → 左下角「手动安装」→ 从电脑上传。
+下载 [wallpaper_1.0.21_all.fpk](https://github.com/ywbwtw/fnos-video-wallpaper/releases/download/v1.0.21/wallpaper_1.0.21_all.fpk) → 飞牛应用中心 → 左下角「手动安装」→ 从电脑上传。
 
 国内网络下不来就把链接前面加上 `https://gh-proxy.com/`。
 
 校验：
 
 ```text
-SHA256  ad39e8835812e25ae7fc9a3db3960945543de0a17165bbedda73f0758e584447
-大小    59636 字节
+SHA256  b1d7b4011d8dcf1cf859dc9d68024454bf85180d43640df6acea37ffebce22b6
+大小    65869 字节
 ```
 
 **方式二：通过 FnDepot 源**
 
 添加 `https://github.com/ywbwtw/FnDepot` 后在商店里直接安装。
+
+## 版本历史
+
+| 版本 | 变更 |
+| --- | --- |
+| 1.0.21 | 新增「画面适配」（裁剪填满 / 完整显示，默认裁剪填满，老配置自动迁移）；新增桌面右下角快捷开关，一键暂停 / 恢复壁纸显示；修复切完壁纸刷新桌面时先闪一下上一张封面（首帧缓存与切换时刻绑定校验）。 |
+| 1.0.16 | 多片段轮换、切换间隔 / 播放顺序 / 音量可调，桌面注册独立图标与设置窗口。 |
 
 ## 相关仓库
 

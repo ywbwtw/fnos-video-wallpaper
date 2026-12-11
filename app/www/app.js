@@ -153,8 +153,13 @@ function renderStatus() {
                     ? '正在接管桌面，稍等一两秒…'
                     : (m.message || '注入未生效'))));
 
+    $('desktopToggle').checked = !!c.desktopToggle;
+
     Array.prototype.forEach.call($('orderSeg').children, function (b) {
         b.classList.toggle('active', b.dataset.order === (c.order || 'random'));
+    });
+    Array.prototype.forEach.call($('fitSeg').children, function (b) {
+        b.classList.toggle('active', b.dataset.fit === (c.fitMode || 'cover'));
     });
     Array.prototype.forEach.call(document.querySelectorAll('.chip[data-rotate]'), function (b) {
         b.classList.toggle('active', Number(b.dataset.rotate) === Number(c.rotateMinutes));
@@ -426,6 +431,20 @@ function init() {
     Array.prototype.forEach.call($('orderSeg').children, function (b) {
         b.onclick = function () { saveConfig({ order: b.dataset.order }); };
     });
+
+    Array.prototype.forEach.call($('fitSeg').children, function (b) {
+        b.onclick = function () { saveConfig({ fitMode: b.dataset.fit }); };
+    });
+
+    $('desktopToggle').onchange = function () {
+        var on = this.checked;
+        // saveConfig 内部会先 notice('') 再由这里补一条，所以放在 then 里
+        saveConfig({ desktopToggle: on }).then(function () {
+            notice(on
+                ? '桌面快捷开关已开启：刷新桌面页（Ctrl+F5）后，右下角会出现圆形按钮'
+                : '桌面快捷开关已关闭：刷新桌面页后按钮消失');
+        });
+    };
 
     $('volume').oninput = function () {
         var v = Number($('volume').value);

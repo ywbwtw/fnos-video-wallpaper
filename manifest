@@ -1,5 +1,5 @@
 appname                    = wallpaper
-version                    = 1.0.16
+version                    = 1.0.21
 display_name               = 视频壁纸
 desc                       = 让飞牛桌面播放你收藏的视频壁纸。支持多片段轮换、间隔自定义、播放顺序与音量设置，并在桌面注册独立图标与设置窗口。<br><b>端口：本应用不占用独立 TCP 端口。</b>页面由飞牛网关以 Unix Socket（web.sock）转发，访问地址沿用飞牛网关端口（HTTP 5666 / HTTPS 5667），即 https://NAS地址:5667/app/wallpaper/。如确有直连需要，可在应用设置里填写「备用端口」开启独立监听（默认 0 = 关闭，范围 0-65535，开启后占用你填写的那个端口）。<br><b>架构：通用包，x86 与 ARM 均可安装。</b>应用本体是纯 Node.js + Shell 脚本，包内不含任何架构相关二进制，Node.js 运行时与 ffmpeg 取自系统；当前在 x86（Intel/AMD）设备实测通过，ARM 机型未见实机验证。<br><b>首帧封面：</b>切换瞬间的静态首帧与列表缩略图，由系统自带的 ffmpeg 抽帧生成（飞牛默认已内置，无需额外安装）；设备上确实缺失时只影响首帧与缩略图，播放、切换、轮换照常工作。
 source                     = thirdparty
@@ -14,4 +14,4 @@ ctl_stop                   = true
 checkport                  = false
 disable_authorization_path = false
 changelog                  = 支持把收藏的视频作为飞牛桌面动态壁纸：多片段轮换、切换间隔自定义、播放顺序与音量可调，并在飞牛桌面注册独立图标与设置窗口。
-checksum                   = f6fe26d4855732336ec5dcfb500c28c3
+checksum                   = dcc780f3b6d6344007205674a100d755

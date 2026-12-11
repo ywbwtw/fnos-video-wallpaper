@@ -1,6 +1,16 @@
 // inject.js —— 飞牛桌面视频壁纸注入脚本（应用版 v1.0.6）
 // 由「视频壁纸」应用的统一网关路径提供，与桌面同源，无需额外端口
 //
+// v1.0.21（修复"切完壁纸按 F5，先闪一下上一张"）
+//   首帧缓存（内联封面 / localStorage 的上一帧）原来只按"有没有"挑，不校验属于哪一张：
+//     · 内联封面是 index.html 生成那一刻的片段，而看护进程最多 15 秒才巡检一次，
+//       切完壁纸的窗口里 HTML 里塞的还是上一张的封面；
+//     · localStorage 的帧在刚切完、新画面还没播出来时，也还是上一张的。
+//   于是 F5 时先把上一张亮一帧，再被新海报/视频顶掉。
+//   改法：帧与片段名 + 切换时刻（state.time）绑定，内联 HTML 里一并内联该时间戳；
+//   谁的 time 大谁才是当前，旧的直接丢弃 —— 宁可黑底一两百毫秒等新海报，也不闪错图。
+//   切换瞬间顺带清掉旧片段的帧缓存，并预取新片段封面补上首帧。
+//
 // v1.0.6（修复"打开桌面时能清楚看到原桌面壁纸、过一会儿才变成视频"）
 //   三个原因叠加：
 //     1) 媒体地址每次都拼了 ?_t=<时间戳>，浏览器缓存彻底失效 —— 每次打开都要
@@ -60,13 +70,18 @@
     var PLACEHOLDER_TIMEOUT = 15000;   // 迟迟拿不到令牌/数据时，别一直压着桌面
 
     // 当前应该显示什么（服务端为准）
-    var cur = { file: '', url: '', poster: '', video: false };
+    var cur = { file: '', url: '', poster: '', video: false, time: 0 };
     // 已经建出来的 DOM
     var mediaEl = null;
     var posterEl = null;
     var phEl = null;              // 首帧占位 <img>（本地缓存/内联封面）
     var builtSig = '';
     var builtDesktop = null;      // 建媒体元素时挂靠的桌面容器，用来发现桌面重绘
+
+    // ---- 显示层配置（服务端下发，随 /wait 长轮询实时更新，不涉及挂载） ----
+    var fitMode = 'cover';        // cover = 裁剪填满（默认），contain = 完整显示（比例不一致时留边）
+    var desktopToggle = false;    // 是否在桌面右下角显示快捷开关
+    var paused = false;           // 快捷开关的暂停状态：只隐藏媒体层，注入本身不卸载
     // 卡顿看门狗：playing 状态下 currentTime 迟迟不前进就重建
     var stall = { at: 0, t: 0 };
 
@@ -80,7 +95,12 @@
 
     // 上一帧海报（dataURL）。冷启动时不需要任何网络请求就能画出来，
     // 这样飞牛自己的壁纸连一帧都露不出来。
+    // 注意：帧是"某个片段"的帧，必须和片段名一起存、一起校验 —— 见下方首帧选择逻辑。
     var frameCache = { file: '', data: '' };
+    // 上一次由服务端确认过的片段名与切换时刻（存在 localStorage）。
+    // 刷新时用它判断内联封面 / 本地帧缓存到底是不是"当前这张"，不是就不能上屏。
+    var lastKnownFile = '';
+    var lastKnownTime = 0;
     var placeholder = { gaveUp: false, painted: false, el: null };
 
     // 网关令牌状态：没有令牌时 /app/<应用>/* 只会返回 "invalid token"
@@ -95,6 +115,8 @@
             cur.file = parsed.file || '';
             cur.poster = parsed.poster || parsed.posterUrl || '';
             cur.video = false;              // 先用海报占位，等服务端数据到了再换视频
+            lastKnownFile = parsed.file || '';
+            lastKnownTime = Number(parsed.time) || 0;
         }
         // 旧版在这里读 localStorage 的 VOLUME_KEY，但设置页从没写过它，
         // 结果永远是"静音"；现在音量完全以服务端配置为准（见 applyPayload）。
@@ -102,21 +124,53 @@
     } catch (e) { /* ignore */ }
 
     // 首帧来源按"清晰度 + 时效性"排优先级：
-    //   1) 服务端生成 index.html 时内联进来的封面（2560 宽，且一定对应当前片段）
-    //   2) 上次运行时浏览器缓存的帧（可能是旧片段，分辨率也更低）
+    //   1) 服务端生成 index.html 时内联进来的封面（2560 宽，且对应当前片段）
+    //   2) 上次运行时浏览器缓存的帧（分辨率更低）
     // 早期版本把本地缓存排在前面，结果拿 1280 的旧帧去铺 2K 屏，第一帧就是糊的。
+    //
+    // 但"内联封面"是 index.html 生成那一刻的片段。切壁纸只会让 mountctl 重写
+    // index.html，浏览器若命中缓存（F5 也不一定回源），拿到的仍是上一张的封面；
+    // 本地帧缓存同理，刚切完还没播出新画面时它还是上一张的帧。
+    // 这就是"切完壁纸按 F5，先闪一下上一张"的根因 —— 帧和片段名必须配对使用。
+    var inlineFrame = null;
     if (window.__fnosWallpaperFrame) {
-        frameCache = {
+        inlineFrame = {
             file: String(window.__fnosWallpaperFrameFile || ''),
+            time: Number(window.__fnosWallpaperFrameTime) || 0,
             data: String(window.__fnosWallpaperFrame)
         };
     }
-    if (!frameCache.data) {
-        try {
-            var fj = JSON.parse(localStorage.getItem(FRAME_KEY) || 'null');
-            if (fj && fj.data) frameCache = { file: fj.file || '', data: fj.data };
-        } catch (e) { /* ignore */ }
+    var localFrame = null;
+    try {
+        var fj = JSON.parse(localStorage.getItem(FRAME_KEY) || 'null');
+        if (fj && fj.data) localFrame = { file: fj.file || '', time: Number(fj.time) || 0, data: fj.data };
+    } catch (e) { /* ignore */ }
+
+    // 一帧能不能拿去上屏：判据是"片段的切换时刻"（服务端 state.time）。
+    //   · 内联封面带的是生成 index.html 那一刻的 state.time
+    //   · 本地缓存带的是桌面上次收到的时间
+    //   看护进程最长 15 秒才巡检一次，切完壁纸的这个窗口里 index.html 内联的
+    //   还是上一张 —— 谁的 time 大谁才是新的，旧的坚决不上屏。
+    //   （time 都缺时退回用片段名比对，兼容老数据）
+    function frameFresh(f, refFile, refTime) {
+        if (!f || !f.data) return false;
+        if (f.time && refTime) return f.time >= refTime;
+        if (!refFile || !f.file) return true;
+        return f.file === refFile;
     }
+
+    if (frameFresh(inlineFrame, lastKnownFile, lastKnownTime)) {
+        frameCache = inlineFrame;
+    } else if (frameFresh(localFrame, lastKnownFile, lastKnownTime)) {
+        frameCache = localFrame;
+    } else {
+        if (inlineFrame || localFrame) {
+            console.log('[壁纸] 首帧属于其它片段，跳过（当前 ' + (lastKnownFile || '未知') + ' / 内联 ' +
+                (inlineFrame ? inlineFrame.file : '-') + ' / 缓存 ' + (localFrame ? localFrame.file : '-') + '）');
+        }
+        frameCache = { file: '', data: '' };
+    }
+    cur.time = lastKnownTime;
 
     function desktopEl() {
         return document.querySelector(DESKTOP_SEL);
@@ -130,11 +184,14 @@
             '.desktop.z-0.flex-1{position:relative !important;overflow:hidden !important}',
             // 压掉飞牛自己的桌面壁纸（首帧占位是 .wallpaper-image 元素，不靠背景图）
             '.desktop.z-0.flex-1.wp-on{background-color:#000 !important;background-image:none !important}',
-            // 用 fixed 铺满整个视口，不再依赖 .desktop 的盒子尺寸
+            // 用 fixed + 100vw/100vh 铺满整个视口：F11 全屏、窗口化、缩放都按视口算，
+            // 不再依赖 .desktop 的盒子尺寸（容器比视口小一点就不会露边）。
+            // object-fit 这里不写死 —— 由 fitMode 通过 inline style 设置，
+            // 默认 cover（裁剪填满），用户可在设置里切 contain。
             '.wallpaper-image,.wallpaper-video{position:fixed !important;top:0 !important;left:0 !important;' +
-            'right:0 !important;bottom:0 !important;width:100% !important;height:100% !important;' +
+            'right:0 !important;bottom:0 !important;width:100vw !important;height:100vh !important;' +
             'max-width:none !important;max-height:none !important;margin:0 !important;padding:0 !important;' +
-            'border:0 !important;object-fit:cover !important;pointer-events:none !important}',
+            'border:0 !important;object-position:center center !important;pointer-events:none !important}',
             '.wallpaper-image{z-index:0 !important;background:#000}',
             // translateZ(0) 把视频单独提成一个合成层：桌面 DOM 一有变动（图标重绘、
             // 侧栏动画）就不会带着整块视频重绘，避免看起来像幻灯片。
@@ -145,6 +202,13 @@
             '[class*="sidebar"]{background-image:none !important}'
         ].join('');
         (document.head || document.documentElement).appendChild(style);
+    }
+
+    // 画面适配写在内联样式上：切换 fitMode 时只改一个 CSS 属性，
+    // 不重建媒体元素、不重新拉流，画面不会闪。
+    function applyFit(el) {
+        if (!el) return;
+        el.style.objectFit = (fitMode === 'cover') ? 'cover' : 'contain';
     }
 
     // 把"目标音量/静音"落到元素上
@@ -242,6 +306,9 @@
     // 走 <img> 还能和海报共用同一套 cover 样式。
     function paintPlaceholder(desktop) {
         if (placeholder.gaveUp || !desktop || !frameCache.data) return;
+        // 运行期兜底：这帧要么属于别的片段、要么比服务端给的时间戳更旧 —— 都不能画。
+        // （切换壁纸后、刷新前的那几百毫秒最容易出现这种错配）
+        if (!frameFresh(frameCache, cur.file, cur.time)) return;
         if (phEl && phEl.parentNode === desktop && phEl.getAttribute('src') === frameCache.data) {
             placeholder.painted = true;
             placeholder.el = desktop;
@@ -288,7 +355,7 @@
             var data = cv.toDataURL('image/webp', 0.8);
             if (!data || data.indexOf('data:image/webp') !== 0) data = cv.toDataURL('image/jpeg', 0.85);
             if (!data || data.length < 2000) { console.warn('[壁纸] 首帧缓存失败：编码结果为空'); return; }
-            frameCache = { file: file, data: data };
+            frameCache = { file: file, time: (file === cur.file ? cur.time : 0), data: data };
             try {
                 localStorage.setItem(FRAME_KEY, JSON.stringify(frameCache));
                 console.log('[壁纸] 首帧已缓存 ' + Math.round(data.length / 1024) + 'KB (' + file + ')');
@@ -299,6 +366,23 @@
         } catch (e) {
             console.warn('[壁纸] 首帧缓存失败: ' + e.message);
         }
+    }
+
+    // 切换片段后立刻把新片段的封面取下来转成帧缓存。
+    // 目的：切完壁纸马上按 F5 也有"这一张"的首帧可画 —— 既不会黑一下，也不会闪上一张。
+    // 地址是稳定地址（服务端 max-age=86400），与海报 <img> 共用同一份 HTTP 缓存，几乎零成本。
+    function primeFrameFromPoster(file, posterUrl) {
+        if (!file || !posterUrl) return;
+        if (frameCache.file === file && frameCache.data) return;
+        try {
+            var im = new Image();
+            im.onload = function () {
+                if (cur.file !== file) return;   // 加载期间又切走了，丢弃，别写错片段
+                captureFrame(im, file);
+            };
+            im.onerror = function () { /* 封面还没生成好：交给 build 里的 poster <img> 兜底 */ };
+            im.src = posterUrl;
+        } catch (e) { /* ignore */ }
     }
 
     // 媒体地址：默认给稳定地址，浏览器才能命中服务端的 max-age=86400 缓存。
@@ -327,6 +411,7 @@
                 posterEl.draggable = false;
                 posterEl.addEventListener('load', function () { captureFrame(posterEl, cur.file); });
                 posterEl.addEventListener('error', scheduleRetry);
+                applyFit(posterEl);
                 posterEl.src = mediaUrl(cur.poster);
                 desktop.insertBefore(posterEl, desktop.firstChild);
             }
@@ -369,6 +454,7 @@
             // 先入 DOM 再给 src：元素一挂上就开始预加载，不用等下一次样式计算
             mediaEl = video;
             desktop.insertBefore(video, desktop.firstChild);
+            applyFit(video);
             applyVolume(video);
             video.src = mediaUrl(cur.url);
         } else {
@@ -380,6 +466,7 @@
             img.addEventListener('error', scheduleRetry);
             mediaEl = img;
             desktop.insertBefore(img, desktop.firstChild);
+            applyFit(img);
             img.src = mediaUrl(cur.poster || cur.url);
         }
 
@@ -394,6 +481,16 @@
     function ensure() {
         var desktop = desktopEl();
         if (!desktop) return;
+
+        // 暂停：撤掉媒体层与首帧占位，把 wp-on 也去掉 —— 桌面立刻回到飞牛原样。
+        // 只动显示层，注入挂载本身不动，所以右下角开关始终在，点一下就能恢复。
+        if (paused) {
+            disposeMedia();
+            if (phEl && phEl.parentNode) phEl.parentNode.removeChild(phEl);
+            phEl = null;
+            if (desktop.classList.contains('wp-on')) desktop.classList.remove('wp-on');
+            return;
+        }
 
         // 只要知道"这里本该有壁纸"，就先压住飞牛自己的壁纸：黑底 + 上一帧。
         // 这一步不等令牌、不等网络，所以冷启动不会再先露一段原桌面壁纸。
@@ -475,7 +572,34 @@
     function applyPayload(data) {
         if (!data) return;
         if (typeof data.time === 'number' && data.time) lastTime = data.time;
-        if (!data.file || !data.url) return;
+
+        // ---- 显示层配置：与"有没有媒体"无关，先应用 ----
+        var fitChanged = false;
+        if (data.fitMode !== undefined) {
+            var fm = (data.fitMode === 'cover') ? 'cover' : 'contain';
+            if (fm !== fitMode) { fitMode = fm; fitChanged = true; }
+        }
+        if (data.desktopToggle !== undefined) desktopToggle = !!data.desktopToggle;
+        var pauseChanged = false;
+        if (data.paused !== undefined && !!data.paused !== paused) {
+            paused = !!data.paused;
+            pauseChanged = true;
+        }
+        if (fitChanged) {
+            // 只改 object-fit，不重建元素，视频不重新拉流
+            applyFit(mediaEl);
+            applyFit(posterEl);
+        }
+        if (pauseChanged) {
+            console.log('[壁纸] 桌面快捷开关 -> ' + (paused ? '暂停' : '恢复'));
+            ensure();
+        }
+
+        if (!data.file || !data.url) {
+            ensureVolumeButton();
+            ensureToggleButton();
+            return;
+        }
 
         if (typeof data.volume === 'number') {
             var vol = Math.max(0, Math.min(100, Math.round(data.volume)));
@@ -493,20 +617,39 @@
         cur.url = data.url;
         cur.poster = data.posterUrl || '';
         cur.video = !!data.video;
+        if (typeof data.time === 'number' && data.time) cur.time = data.time;
+        lastKnownFile = cur.file;
+        lastKnownTime = cur.time;
 
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({ file: cur.file, poster: cur.poster }));
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ file: cur.file, poster: cur.poster, time: cur.time }));
         } catch (e) { /* ignore */ }
 
         if (changed) {
             console.log('[壁纸] 切换 ->', cur.file);
             retry.count = 0;
             retry.at = 0;
+            // 旧片段的首帧立刻作废（内存 + localStorage）。留着它，下一次刷新就会
+            // 先把上一张亮一帧 —— 这正是要修的现象。新片段的帧由 primeFrame 补。
+            if (frameCache.file && frameCache.file !== cur.file) {
+                frameCache = { file: '', data: '' };
+                try { localStorage.removeItem(FRAME_KEY); } catch (e) { /* ignore */ }
+            }
+            primeFrameFromPoster(cur.file, cur.poster);
         }
+
+        // 暂停期间只记录"该显示哪个片段"，不建元素；恢复时按最新的 cur 建
+        if (paused) {
+            ensureVolumeButton();
+            ensureToggleButton();
+            return;
+        }
+
         if (changed || builtSig !== signature()) build();
         else if (cur.video && mediaEl && mediaEl.tagName === 'VIDEO') applyVolume(mediaEl);
 
         ensureVolumeButton();
+        ensureToggleButton();
     }
 
     // 长轮询：服务端一有变化立刻返回；失败两次后退回 3 秒短轮询
@@ -628,23 +771,160 @@
         });
     }
 
+    // ---------------------------------------------------------------- 桌面快捷开关
+    //
+    // 点击只切 paused（隐藏/恢复媒体层），不卸载注入挂载。
+    // 原因很实际：一旦 umount，注入页本身就没了，连这个按钮也会一起消失，
+    // 那就成了"能一键关、不能一键开"。保持注入在、只隐藏画面，才是真正可逆的一键开关。
+    // 彻底关闭注入仍在应用设置页的「桌面注入」开关里。
+
+    var toggleBtn = null;
+    var toggleIconState = null;   // 上一次真正写进 DOM 的图标状态，避免无变化时重复写
+
+    function toggleIcon() {
+        // 暂停中 -> 显示"播放"三角（点击恢复）；播放中 -> 显示"暂停"双竖线
+        return paused
+            ? '<polygon points="6 4 20 12 6 20 6 4" fill="white" stroke="none"></polygon>'
+            : '<line x1="9" y1="5" x2="9" y2="19"></line><line x1="15" y1="5" x2="15" y2="19"></line>';
+    }
+
+    function syncToggleIcon() {
+        if (!toggleBtn) return;
+        // 关键：只在状态真的翻转时才写 innerHTML。
+        // 每次 tick 无条件写 innerHTML 会产生 childList mutation，
+        // 配合 subtree 的 MutationObserver 就是无限循环，直接把页面跑死。
+        var state = paused ? 'paused' : 'playing';
+        if (toggleIconState !== state) {
+            var svg = toggleBtn.querySelector('svg');
+            if (svg) svg.innerHTML = toggleIcon();
+            toggleIconState = state;
+        }
+        var title = paused ? '壁纸已暂停，点击恢复' : '点击暂停壁纸';
+        if (toggleBtn.title !== title) toggleBtn.title = title;
+        var op = paused ? '1' : '0.4';
+        if (toggleBtn.style.opacity !== op) toggleBtn.style.opacity = op;
+    }
+
+    function ensureToggleButton() {
+        // 设置页里没打开这个功能，就确保按钮不存在
+        if (!desktopToggle) {
+            if (toggleBtn && toggleBtn.parentNode) toggleBtn.parentNode.removeChild(toggleBtn);
+            toggleBtn = null;
+            return;
+        }
+        if (toggleBtn && document.body && toggleBtn.parentNode) {
+            syncToggleIcon();
+            return;
+        }
+        if (!document.body) return;
+
+        toggleBtn = document.createElement('div');
+        toggleBtn.id = 'wallpaper-toggle-btn';
+        toggleBtn.style.cssText = 'position:fixed;bottom:16px;right:60px;z-index:9999;width:36px;height:36px;' +
+            'border-radius:50%;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;' +
+            'cursor:pointer;opacity:0.4;transition:opacity .2s;pointer-events:auto;user-select:none';
+
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '20');
+        svg.setAttribute('height', '20');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'white');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.innerHTML = toggleIcon();
+        toggleBtn.appendChild(svg);
+        document.body.appendChild(toggleBtn);
+        toggleIconState = paused ? 'paused' : 'playing';   // 上面已写过一次，别重复写
+
+        toggleBtn.addEventListener('mouseenter', function () { toggleBtn.style.opacity = '1'; });
+        toggleBtn.addEventListener('mouseleave', function () { syncToggleIcon(); });
+        toggleBtn.addEventListener('click', function (ev) {
+            // 桌面自己有全局点击处理（取消选中、右键菜单），别让它顺带触发
+            ev.stopPropagation();
+            if (ev.preventDefault) ev.preventDefault();
+
+            paused = !paused;
+            syncToggleIcon();
+            ensure();                      // 本地立即生效，不等服务端往返
+
+            fetch(API_BASE + '/config', {
+                method: 'POST',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paused: paused })
+            }).then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+            }).catch(function () {
+                // 写失败就回滚，避免"看着关了、刷新又回来"的错位
+                paused = !paused;
+                syncToggleIcon();
+                ensure();
+                console.warn('[壁纸] 暂停状态保存失败，已回滚');
+            });
+        });
+        syncToggleIcon();
+    }
+
     // ---------------------------------------------------------------- 启动
 
     // 飞牛桌面是异步挂载的。只靠 300ms 轮询，最少也要等一个间隔才贴上占位，
     // 那一小段就是"慢半拍"里能看见原壁纸的部分。用 MutationObserver 在 .desktop
     // 出现的同一个任务里就贴上去（微任务先于渲染），做到零帧延迟。
+    // 桌面节点一出现就立刻压住飞牛原壁纸 + 贴上首帧。
+    // 必须跑在 MutationObserver 的微任务里（先于本次渲染），否则按 F5 时会先露出
+    // 飞牛原桌面壁纸一瞬 —— 这正是把 observer 回调改成 setTimeout 后引入的回归。
+    // 这里只做幂等写入：值没变就不碰 DOM，不会产生新的 mutation，不会重入成死循环。
+    var quickStamped = null;
+
+    function quickPaint() {
+        if (paused) return;
+        var desktop = desktopEl();
+        if (!desktop) return;
+        if (!(cur.file || frameCache.data) || placeholder.gaveUp) return;
+        // 同一个桌面节点已经贴好就不再重复处理（桌面重绘频繁时避免反复写 DOM）
+        if (quickStamped === desktop && phEl && phEl.parentNode === desktop) return;
+        if (!desktop.classList.contains('wp-on')) desktop.classList.add('wp-on');
+        paintPlaceholder(desktop);
+        quickStamped = desktop;
+    }
+
     function watchDom() {
         if (typeof MutationObserver !== 'function' || !document.documentElement) return;
         try {
-            var mo = new MutationObserver(function () { tick(); });
+            var pending = false;
+            var mo = new MutationObserver(function () {
+                // 1) 微任务里同步贴：.desktop 插入的同一帧就压黑 + 首帧占位，零帧不露原壁纸
+                quickPaint();
+                // 2) 完整协调仍然合并执行：tick() 自己会改 DOM，同步调它会形成
+                //    observer -> tick -> 改 DOM -> observer 的无限微任务循环（1.0.18 卡死事故）
+                if (pending) return;
+                pending = true;
+                setTimeout(function () { pending = false; tick(); }, 120);
+            });
             mo.observe(document.documentElement, { childList: true, subtree: true });
         } catch (e) { /* 老浏览器就继续靠轮询 */ }
     }
 
+    var ticking = false;
+
     function tick() {
-        // 令牌就绪前也要跑：占位层（黑底 + 上一帧）不依赖网关令牌
-        ensure();
-        if (auth.ready) ensureVolumeButton();
+        // 防重入：observer 的定时回调、300ms 轮询、resize/pageshow 事件可能叠加触发，
+        // 保证同一时刻只有一层在跑，避免 DOM 写入被反复触发。
+        if (ticking) return;
+        ticking = true;
+        try {
+            // 令牌就绪前也要跑：占位层（黑底 + 上一帧）不依赖网关令牌
+            ensure();
+            if (auth.ready) {
+                ensureVolumeButton();
+                ensureToggleButton();
+            }
+        } finally {
+            ticking = false;
+        }
     }
 
     injectStyle();

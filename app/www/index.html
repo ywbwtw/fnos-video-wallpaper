@@ -90,6 +90,15 @@
             </div>
 
             <div class="field">
+                <label>画面适配</label>
+                <div class="segment" id="fitSeg">
+                    <button data-fit="cover">裁剪填满</button>
+                    <button data-fit="contain">完整显示</button>
+                </div>
+                <p class="hint">裁剪填满：铺满整个屏幕，超出部分被裁掉（默认）。完整显示：整段画面都看得见，视频比例和屏幕不一致时上下或左右留黑边。</p>
+            </div>
+
+            <div class="field">
                 <label for="volume">音量 <span class="mono" id="volumeVal">静音</span></label>
                 <input type="range" id="volume" min="0" max="100" step="5" />
                 <p class="hint">0 = 静音。拖动后立即生效；桌面右下角的喇叭按钮可临时静音，再动一次滑块就会复位。浏览器要求页面有过点击才允许出声，所以刚打开桌面时可能还没声音，点一下桌面即可。</p>
@@ -102,6 +111,17 @@
                 </div>
                 <label class="switch">
                     <input type="checkbox" id="enabled" />
+                    <span></span>
+                </label>
+            </div>
+
+            <div class="field switch-row">
+                <div>
+                    <label>桌面快捷开关</label>
+                    <p class="hint">在飞牛桌面右下角（音量按钮左侧）显示一个圆形按钮：点一下暂停壁纸、桌面立刻回到飞牛原样，再点一下恢复。只控制画面显示，不会卸载注入，所以开关始终在，随时可以点回来。彻底关闭注入请用上面的「桌面注入」。</p>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" id="desktopToggle" />
                     <span></span>
                 </label>
             </div>

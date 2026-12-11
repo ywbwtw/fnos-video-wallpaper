@@ -44,6 +44,8 @@ const LOG_FILE = path.join(VAR, 'app.log');
 const MOUNT_STATUS_FILE = path.join(VAR, 'mount-status.json');
 const WANT_MOUNT_FILE = path.join(VAR, 'want-mount');
 const MOUNT_TRIGGER = path.join(VAR, 'mount-trigger');
+// 「画面适配默认值」的一次性迁移标记（旧配置里落盘的是旧默认 contain）
+const FIT_MIGRATE_FLAG = path.join(VAR, 'fit-default-migrated');
 const PID_FILE = path.join(VAR, 'server.pid');
 const WWW_DIR = path.join(APPDEST, 'www');
 
@@ -104,7 +106,13 @@ const CONFIG_DEFAULTS = {
     muted: true,
     exclude: [],
     tcpPort: 0,
-    posterOnDemand: true
+    posterOnDemand: true,
+    // 画面适配：cover = 裁剪填满（默认），contain = 完整显示（比例不一致时留黑边）
+    fitMode: 'cover',
+    // 是否在飞牛桌面右下角生成一个快捷开关（点击暂停/恢复壁纸显示）
+    desktopToggle: false,
+    // 桌面快捷开关的当前状态：true = 已暂停（注入层仍在，只是不显示媒体）
+    paused: false
 };
 
 const CONFIG_KEYS = Object.keys(CONFIG_DEFAULTS);
@@ -156,6 +164,15 @@ function sanitizeConfig(input) {
             case 'posterOnDemand':
                 out.posterOnDemand = !!v;
                 break;
+            case 'fitMode':
+                out.fitMode = v === 'cover' ? 'cover' : 'contain';
+                break;
+            case 'desktopToggle':
+                out.desktopToggle = !!v;
+                break;
+            case 'paused':
+                out.paused = !!v;
+                break;
             default:
                 break;
         }
@@ -165,7 +182,18 @@ function sanitizeConfig(input) {
 
 function loadConfig() {
     const raw = readJson(CONFIG_FILE, {});
-    return Object.assign({}, CONFIG_DEFAULTS, sanitizeConfig(raw));
+    const cfg = Object.assign({}, CONFIG_DEFAULTS, sanitizeConfig(raw));
+    // 默认「画面适配」由完整显示改为裁剪填满，但老配置里已经落盘的是旧默认值
+    // contain，只改默认值不会影响已有设备。用一次性标记文件迁移，
+    // 之后用户手动切回「完整显示」不会在重启时被再改回去。
+    if (!fs.existsSync(FIT_MIGRATE_FLAG)) {
+        cfg.fitMode = 'cover';
+        try {
+            writeJson(CONFIG_FILE, cfg);
+            fs.writeFileSync(FIT_MIGRATE_FLAG, String(Date.now()));
+        } catch (e) { /* 数据目录可能还没建好，下次启动再迁移 */ }
+    }
+    return cfg;
 }
 
 function saveConfig(cfg) {
@@ -224,6 +252,10 @@ function loadState() {
 function saveState(st) {
     try {
         writeJson(STATE_FILE, st);
+        // 注入版 index.html 里内联的首帧封面来自 state.json。看护进程平时 15 秒才兜底
+        // 巡检一次，换片后的这段时间里 HTML 还是上一张的封面 —— 此时按 F5 会闪一下旧画面。
+        // 这里立刻踢一脚 trigger，让 HTML 与 state.json 同一秒内对齐（前端另有兜底校验）。
+        try { fs.writeFileSync(MOUNT_TRIGGER, String(Date.now())); } catch (e2) { /* 忽略 */ }
     } catch (e) {
         log('state 写入失败: ' + e.message);
     }
@@ -711,7 +743,10 @@ function pickPayload(st) {
         video: isVideo,
         time: st.time,
         rotateMinutes: cfgCache.rotateMinutes,
-        volume: cfgCache.muted ? 0 : cfgCache.volume
+        volume: cfgCache.muted ? 0 : cfgCache.volume,
+        fitMode: cfgCache.fitMode,
+        desktopToggle: !!cfgCache.desktopToggle,
+        paused: !!cfgCache.paused
     };
 }
 
@@ -896,10 +931,16 @@ function route(req, res, viaGateway) {
                 next.volume = Math.max(0, Math.min(100, Math.floor(Number(next.volume) || 0)));
                 next.muted = next.volume === 0;
             }
+            // 设置页打开「桌面注入」时同样复位暂停状态
+            if (incoming && incoming.enabled !== undefined && next.enabled) next.paused = false;
+
             const oldTcp = cfgCache.tcpPort;
             const oldMediaDir = mediaDir();
             saveConfig(next);
-            setWantMount(!!next.enabled);
+            // 只有显式改了「桌面注入」才动开关文件。
+            // 桌面右下角快捷开关切换的是 paused（只影响显示层），不应该碰 want-mount，
+            // 否则每点一次暂停都会让看护进程白跑一次挂载协调。
+            if (incoming && incoming.enabled !== undefined) setWantMount(!!next.enabled);
             let portNote = '';
             if (next.tcpPort !== oldTcp) {
                 portNote = applyTcpPort(next.tcpPort);
@@ -983,7 +1024,8 @@ function route(req, res, viaGateway) {
                 const b = JSON.parse(body || '{}');
                 if (b && b.enabled === false) on = false;
             } catch (e) { /* 默认开启 */ }
-            cfgCache = Object.assign({}, cfgCache, { enabled: on });
+            // 重新开启注入时把「暂停」复位：否则桌面刚注入出来就是停着的，用户会以为坏了
+            cfgCache = Object.assign({}, cfgCache, { enabled: on, paused: on ? false : cfgCache.paused });
             saveConfig(cfgCache);
             setWantMount(on);
             log('注入开关 -> ' + (on ? 'on' : 'off') + '（已写 trigger，由 root 看护进程执行）');

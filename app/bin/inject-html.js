@@ -37,7 +37,13 @@ function buildFrame() {
         const p = path.join(appdata, 'posters', file + '.webp');
         const s = fs.statSync(p);
         if (!s.isFile() || s.size > 420 * 1024) return null;   // 太大就别塞进 HTML
-        return { file: file, data: 'data:image/webp;base64,' + fs.readFileSync(p).toString('base64') };
+        return {
+            file: file,
+            // 片段切换时刻：前端拿它和本地记录比对，判断这张封面是不是"上一张"。
+            // 看护进程最长 15 秒才巡检，这个窗口里内联封面会落后于 state.json。
+            time: Number(st.time) || 0,
+            data: 'data:image/webp;base64,' + fs.readFileSync(p).toString('base64')
+        };
     } catch (e) {
         return null;
     }
@@ -76,6 +82,7 @@ const tag =
     'window.__fnosWallpaperBase=' + JSON.stringify(base) + ';\n' +
     (frame ? 'window.__fnosWallpaperFrame=' + JSON.stringify(frame.data) + ';\n' : '') +
     (frame ? 'window.__fnosWallpaperFrameFile=' + JSON.stringify(frame.file) + ';\n' : '') +
+    (frame ? 'window.__fnosWallpaperFrameTime=' + JSON.stringify(frame.time || 0) + ';\n' : '') +
     '/*' + MARKER + '*/\n' +
     code +
     '\n</script>';
